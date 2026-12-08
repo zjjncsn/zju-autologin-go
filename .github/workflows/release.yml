@@ -1,0 +1,100 @@
+name: Build draft release binaries
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing Git tag selected in the draft release (for example, v1.0.0)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-binaries-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Verify draft and resolve tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    outputs:
+      commit: ${{ steps.draft.outputs.commit }}
+      release-id: ${{ steps.draft.outputs.release-id }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          persist-credentials: false
+      - name: Verify the release is a draft
+        id: draft
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          draft_id=$(gh release view --repo "$GITHUB_REPOSITORY" --json isDraft,databaseId --jq 'select(.isDraft) | .databaseId' -- "$RELEASE_TAG")
+          if [[ ! "$draft_id" =~ ^[0-9]+$ ]]; then
+            echo 'Save a Release draft for the selected tag before running this workflow.' >&2
+            exit 1
+          fi
+          commit=$(git rev-parse --verify 'HEAD^{commit}')
+          printf 'commit=%s\nrelease-id=%s\n' "$commit" "$draft_id" >> "$GITHUB_OUTPUT"
+
+  test:
+    name: Test (${{ matrix.runner }})
+    needs: prepare
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+          cache-dependency-path: go.sum
+      - run: go test ./...
+      - run: go vet ./...
+
+  release:
+    name: Build and attach draft assets
+    needs: [prepare, test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+          cache-dependency-path: go.sum
+      - name: Cross-compile binaries and calculate checksums
+        shell: bash
+        run: bash .github/scripts/build-release.sh dist
+      - name: Attach binaries and checksums to the draft
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag }}
+          RELEASE_ID: ${{ needs.prepare.outputs.release-id }}
+        run: |
+          (cd dist && sha256sum --check SHA256SUMS.txt)
+          if ! gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" | jq -e --arg tag "$RELEASE_TAG" '.draft and (.tag_name == $tag)' >/dev/null; then
+            echo 'The original draft is no longer available. No assets were uploaded.' >&2
+            exit 1
+          fi
+          gh release upload --repo "$GITHUB_REPOSITORY" -- "$RELEASE_TAG" dist/zju-autologin-* dist/SHA256SUMS.txt dist/LICENSE dist/THIRD_PARTY_NOTICES

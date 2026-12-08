@@ -73,6 +73,30 @@ chmod +x ./zju-autologin-linux-arm64
 
 `watch` 每轮开始时读取配置。凭据或认证目标改变后会清除原有退避，配置无效时暂停自动登录。门户明确报告 BAS 超时时，两秒后补试一次。普通登录失败会指数退避，认证被拒会暂停一小时。
 
+## GitHub Release
+
+[发布工作流](.github/workflows/release.yml) 在 Release 草稿阶段运行。GitHub 保存草稿时不会触发 Actions 的 [Release 事件](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#release)，因此需要手动运行一次：
+
+1. 把工作流推到默认分支，再创建并推送要发布的 Git 标签，例如 `v1.0.0`。
+2. 在 GitHub 新建 Release，选中该标签，点 **Save draft**。
+3. 在 **Actions → Build draft release binaries → Run workflow** 输入同一个标签。工作流会核对草稿和标签，在 Linux 和 Windows 上运行测试和 `go vet`，然后构建并上传附件。
+4. 确认草稿包含以下二进制、`SHA256SUMS.txt`、`LICENSE` 和 `THIRD_PARTY_NOTICES` 后，再点 **Publish release**。
+
+| 平台 | 架构 | 文件名 |
+| --- | --- | --- |
+| Linux / OpenWrt | x86-64、ARM64、ARMv7 | `zju-autologin-linux-amd64`、`zju-autologin-linux-arm64`、`zju-autologin-linux-armv7` |
+| Windows | x86-64、ARM64 | `zju-autologin-windows-amd64.exe`、`zju-autologin-windows-arm64.exe` |
+| macOS | Intel、Apple Silicon | `zju-autologin-darwin-amd64`、`zju-autologin-darwin-arm64` |
+
+在 RD03v2 等 ARM64 路由器上下载 `zju-autologin-linux-arm64`。上传步骤只接受仍处于草稿状态的 Release，也适用于启用了 [不可变 Release](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases) 的仓库。
+
+也可以在仓库根目录用 Bash 和 `sha256sum` 本地生成同一组文件：
+
+```sh
+bash .github/scripts/build-release.sh dist
+(cd dist && sha256sum --check SHA256SUMS.txt)
+```
+
 ## 项目结构
 
 `main.go` 是程序入口。其余源码和测试按功能分布在 `internal/` 中：
@@ -83,6 +107,12 @@ chmod +x ./zju-autologin-linux-arm64
 - `watch`：保活、退避和配置热加载
 - `prompt`：终端交互输入
 - `internet`：外网连通性探测
+
+## 许可证
+
+本项目使用 [MIT 许可证](LICENSE)，并保留了 Python 上游的版权声明。随二进制分发的
+Go 运行时及相关依赖适用 BSD-3-Clause，声明见 [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES)。
+重新分发二进制时请一并提供这两份文件。
 
 ## 参考项目
 
