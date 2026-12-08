@@ -32,11 +32,16 @@ type Client struct {
 }
 
 type reply struct {
-	Error     string `json:"error"`
-	ErrorMsg  string `json:"error_msg"`
-	Success   string `json:"suc_msg"`
-	User      string `json:"user_name"`
-	Challenge string `json:"challenge"`
+	Error     string          `json:"error"`
+	ErrorMsg  string          `json:"error_msg"`
+	Success   string          `json:"suc_msg"`
+	User      string          `json:"user_name"`
+	Domain    json.RawMessage `json:"domain"`
+	Challenge string          `json:"challenge"`
+}
+
+type session struct {
+	state, sourceIP, username string
 }
 
 func New(base *url.URL) *Client {
@@ -111,42 +116,52 @@ func parseReply(body []byte, callback string) (reply, error) {
 	return result, nil
 }
 
-func textStatus(body []byte) string {
+func textSession(body []byte, ip string) session {
 	if bytes.Equal(body, []byte("not_online")) || bytes.Equal(body, []byte("not_online_error")) {
-		return Offline
+		return session{state: Offline, sourceIP: ip}
 	}
 	fields := strings.SplitN(string(body), ",", 10)
 	if len(fields) == 10 && strings.TrimSpace(fields[0]) != "" &&
 		net.ParseIP(strings.TrimSpace(fields[8])).To4() != nil {
 		if timestamp, err := strconv.ParseInt(strings.TrimSpace(fields[1]), 10, 64); err == nil && timestamp > 0 {
-			return Online
+			return session{state: Online, sourceIP: ip, username: strings.TrimSpace(fields[0])}
 		}
 	}
-	return Unknown
+	return session{state: Unknown, sourceIP: ip}
 }
 
 func (p *Client) Status(ctx context.Context) (string, string, error) {
+	s, err := p.currentSession(ctx)
+	return s.state, s.sourceIP, err
+}
+
+func (p *Client) currentSession(ctx context.Context) (session, error) {
 	const callback = "zjulogin_status"
 	body, ip, err := p.get(ctx, statusPath, url.Values{"callback": {callback}})
 	if err != nil {
-		return Unknown, "", err
+		return session{state: Unknown}, err
 	}
 	if result, err := parseReply(body, callback); err == nil {
 		switch {
 		case result.Error == "ok" && result.User != "":
-			return Online, ip, nil
+			username := strings.TrimSpace(result.User)
+			var domain string
+			if json.Unmarshal(result.Domain, &domain) == nil && strings.HasPrefix(domain, "@") && !strings.Contains(username, "@") {
+				username += domain
+			}
+			return session{state: Online, sourceIP: ip, username: username}, nil
 		case result.Error == "not_online_error", result.Error == "login_error",
 			strings.Contains(result.ErrorMsg, "not_online"):
-			return Offline, ip, nil
+			return session{state: Offline, sourceIP: ip}, nil
 		default:
-			return Unknown, ip, nil
+			return session{state: Unknown, sourceIP: ip}, nil
 		}
 	}
-	if state := textStatus(body); state != Unknown {
-		return state, ip, nil
+	if s := textSession(body, ip); s.state != Unknown {
+		return s, nil
 	}
 	body, ip, err = p.get(ctx, statusPath, nil)
-	return textStatus(body), ip, err
+	return textSession(body, ip), err
 }
 
 var authRejected = regexp.MustCompile(`(?i)\b(password_error|username_error|E1002|access_denied|user_must_modify_password|E2901)\b|密码错误|账号错误|账号或密码|ldap_bind`)
@@ -186,13 +201,18 @@ func retryBAS(ctx context.Context, delay time.Duration, attempt func() error) er
 }
 
 func (p *Client) jsonp(ctx context.Context, path string, form url.Values) (reply, error) {
-	callback := "zjulogin" + strconv.FormatInt(time.Now().UnixNano(), 10)
-	form.Set("callback", callback)
-	body, _, err := p.get(ctx, path, form)
+	body, callback, err := p.jsonpBody(ctx, path, form)
 	if err != nil {
 		return reply{}, err
 	}
 	return parseReply(body, callback)
+}
+
+func (p *Client) jsonpBody(ctx context.Context, path string, form url.Values) ([]byte, string, error) {
+	callback := "zjulogin" + strconv.FormatInt(time.Now().UnixNano(), 10)
+	form.Set("callback", callback)
+	body, _, err := p.get(ctx, path, form)
+	return body, callback, err
 }
 
 func (p *Client) login(ctx context.Context, cfg config.Config, ip string) error {

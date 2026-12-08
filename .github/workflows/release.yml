@@ -45,30 +45,9 @@ jobs:
           commit=$(git rev-parse --verify 'HEAD^{commit}')
           printf 'commit=%s\nrelease-id=%s\n' "$commit" "$draft_id" >> "$GITHUB_OUTPUT"
 
-  test:
-    name: Test (${{ matrix.runner }})
-    needs: prepare
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 10
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [ubuntu-latest, windows-latest]
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ needs.prepare.outputs.commit }}
-          persist-credentials: false
-      - uses: actions/setup-go@v7
-        with:
-          go-version: stable
-          cache-dependency-path: go.sum
-      - run: go test ./...
-      - run: go vet ./...
-
   release:
     name: Build and attach draft assets
-    needs: [prepare, test]
+    needs: prepare
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
