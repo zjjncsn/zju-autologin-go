@@ -1,0 +1,90 @@
+# ZJU AutoLogin Go
+
+用 Go 实现的浙江大学校园网 Srun 登录和断线重连工具。面向 OpenWrt 路由器，也可在 Windows 或 Linux 电脑上运行。发布产物是单个二进制，运行时无需 Python。当前面向单 WAN、IPv4 接入。
+
+## 快速开始
+
+需要 Go 1.21 或更新版本。在仓库根目录执行：
+
+```sh
+go run . setup
+go run . check --internet
+go run . watch
+```
+
+首次运行 `setup` 会先探测接入点 `ac_id`，再交互输入账号和密码。门户只给出候选编号时会询问确认，探测失败时可手填登录页上的编号。已有配置默认沿用保存的编号。更换接入点后，用 `setup --ac-id auto` 重新探测，或用 `setup --ac-id 79` 跳过探测直接指定编号。`79` 仅是一个示例。
+
+`watch` 默认每 60 秒检查一次，仅在门户明确报告离线时尝试重登。按 `Ctrl+C` 结束前台守护。
+
+只想临时登录时，可以在当前会话离线后执行：
+
+```sh
+go run . login --prompt --ac-id 79
+```
+
+`--prompt` 的凭据只用于当次登录，已经在线时会直接返回 `online`。收到 `login accepted` 后，可以用 `check --internet` 核实门户认证和外网是否恢复。
+
+## 命令与配置
+
+| 命令 | 用途 |
+| --- | --- |
+| `setup` | 探测接入点并保存凭据，更新时保留其他现有字段。可用 `--ac-id auto` 重新探测，`--interval` 修改检查间隔。 |
+| `check` | 查询门户认证状态。加 `--internet` 可独立探测外网。 |
+| `login` | 确认明确离线后，用已有配置登录。加 `--prompt` 可临时输入凭据。 |
+| `watch` | 前台运行保活。支持配置热加载、登录失败退避和可选的心跳文件。 |
+
+各命令均支持 `--config 路径`。默认配置位于：
+
+- **Windows**：`%APPDATA%\zju-autologin-go\config.json`
+- **OpenWrt / Linux**：`/etc/zju-autologin/config.json`
+
+Go 版兼容 Python 版使用 `password_b64` 的文件配置。Base64 可以还原为原密码，配置文件依靠文件权限保护。Linux 使用 `0600`，Windows 保存时为文件设置仅允许运行用户访问的 ACL。请勿把真实凭据或配置上传到 GitHub。
+
+`check` 的退出码为 `0`（在线）、`1`（明确离线）、`2`（未知或错误）。开启 `--internet` 后，门户在线但外网探测未通过也返回 `1`。门户未知或查询出错时仍返回 `2`。
+
+## 构建和 OpenWrt 使用
+
+```sh
+go test ./...
+go vet ./...
+GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags '-s -w' -o zju-autologin-linux-arm64 .
+```
+
+如果在 PowerShell 中交叉编译，可在单独的终端设置：
+
+```powershell
+$env:GOOS = 'linux'
+$env:GOARCH = 'arm64'
+$env:CGO_ENABLED = '0'
+go build -trimpath -ldflags '-s -w' -o zju-autologin-linux-arm64 .
+```
+
+上述产物适用于 Linux ARM64。上传到 OpenWrt 后，确认系统已安装 CA 证书包，再把二进制设为可执行并测试：
+
+```sh
+chmod +x ./zju-autologin-linux-arm64
+./zju-autologin-linux-arm64 setup
+./zju-autologin-linux-arm64 check --internet
+./zju-autologin-linux-arm64 watch
+```
+
+已有兼容配置时可跳过 `setup`。长期运行时可由 OpenWrt 的 `procd` 管理 `watch`。
+通过 `watch --heartbeat /tmp/zju-autologin-go/heartbeat` 可以在每轮检查后记录时间戳和门户状态；使用前应创建仅服务用户可访问的父目录。迁移时请确保同一条 WAN 只运行一个保活进程。
+
+`watch` 每轮开始时读取配置。凭据或认证目标改变后会清除原有退避，配置无效时暂停自动登录。门户明确报告 BAS 超时时，两秒后补试一次。普通登录失败会指数退避，认证被拒会暂停一小时。
+
+## 项目结构
+
+`main.go` 是程序入口。其余源码和测试按功能分布在 `internal/` 中：
+
+- `cli`：参数解析和命令分发
+- `config`：配置读写及文件权限
+- `portal`：Srun 门户及认证协议
+- `watch`：保活、退避和配置热加载
+- `prompt`：终端交互输入
+- `internet`：外网连通性探测
+
+## 参考项目
+
+- [Xinzhe99/zju-autologin](https://github.com/Xinzhe99/zju-autologin)：原 Python 客户端。Go 版参考了其 Srun 协议说明、配置格式、保活行为和回归测试向量。[上游 MIT 许可证](https://github.com/Xinzhe99/zju-autologin/blob/main/LICENSE)
+- [n0sig/ZJU-Web-Auth-Bash](https://github.com/n0sig/ZJU-Web-Auth-Bash)：浙大校园网的 Bash 登录客户端，用于对照门户登录流程。
